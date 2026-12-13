@@ -607,3 +607,5 @@ node ../sdkwork-specs/tools/sync-agent-tenant-identity-standard.mjs --root . --c
 The first fails when a protected contract declares a current-tenant selector; the second fails
 when this block is out of date.
 <!-- /SDKWORK-TENANT-IDENTITY-STANDARD: v1 -->
+
+- Certificate/TLS/HTTPS changes: `../sdkwork-specs/CERTIFICATE_SPEC.md`, `../sdkwork-specs/NGINX_SPEC.md`, and `../sdkwork-specs/SDKWORK_WEBSERVER_SPEC.md`; generate and verify with `../sdkwork-specs/bin/cert-generate.sh` and `../sdkwork-specs/bin/cert-verify.sh`.
