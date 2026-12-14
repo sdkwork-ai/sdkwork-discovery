@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.oem.surface-config-set",
+  "oem": {
+    "key": "birdcoder",
+    "domain": "birdcoder.com",
+    "bindingSha256": "b0fb0f476eb382e8508495b3f57e8dcb2f0f13f73c013a762f0b17d8d0481451",
+    "bindingPath": "etc/oem/birdcoder/oem.json"
+  },
+  "files": []
+}

@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.client-env-materialization",
+  "application": "sdkwork-discovery",
+  "command": "pnpm workflow:materialize-client-env",
+  "deploymentConfig": "sdkwork.deployment.config.json",
+  "sourceIdentity": {
+    "deploymentProfileKeys": [
+      "SDKWORK_DEPLOYMENT_PROFILE",
+      "SDKWORK_DISCOVERY_DEPLOYMENT_PROFILE"
+    ],
+    "environmentKeys": [
+      "SDKWORK_ENVIRONMENT",
+      "SDKWORK_DISCOVERY_ENVIRONMENT"
+    ],
+    "profileIdKeys": [
+      "SDKWORK_PROFILE_ID",
+      "SDKWORK_DISCOVERY_PROFILE_ID"
+    ]
+  },
+  "profiles": [
+    "cloud.development",
+    "cloud.production",
+    "standalone.development",
+    "standalone.production",
+    "standalone.test",
+    "standalone.staging",
+    "cloud.test",
+    "cloud.staging",
+    "standalone.demo",
+    "cloud.demo"
+  ],
+  "surfaces": [
+    {
+      "id": "sdkwork-discovery",
+      "root": ".",
+      "format": "none",
+      "runtimeTarget": "server",
+      "identityPrefixes": [
+        "SDKWORK_DISCOVERY"
+      ],
+      "includePrefixes": [
+        "SDKWORK_DISCOVERY_"
+      ],
+      "bindings": {}
+    }
+  ]
+}
