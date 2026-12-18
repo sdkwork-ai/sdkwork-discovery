@@ -411,6 +411,109 @@ impl HttpRegistry {
             .map(|row| row.try_get::<String, _>("service_name").map_err(Into::into))
             .collect()
     }
+
+    /// Lists registry rows for the admin console.
+    ///
+    /// Unlike [`Self::discover`], this is the **control-plane** view: it keeps
+    /// every non-deleted instance of the partition — including instances whose
+    /// lease has expired and whose status is not serving — so an operator can
+    /// see what is registered, what is live, and what is about to be reaped.
+    /// A `service_name` narrows the listing to one service.
+    ///
+    /// Expired rows are not deleted here; the background reaper owns cleanup.
+    /// `live` is computed against the caller's clock so a page load is one
+    /// consistent snapshot.
+    pub async fn list_instances(
+        &self,
+        service_name: Option<&str>,
+    ) -> Result<Vec<HttpRegistryInstance>, RegistryError> {
+        let now = now_ms();
+        let service = service_name.map(str::trim).filter(|value| !value.is_empty());
+        let rows = match service {
+            Some(service) => {
+                sqlx::query(LIST_HTTP_INSTANCES_FOR_SERVICE)
+                    .bind(&self.identity.namespace)
+                    .bind(&self.identity.environment)
+                    .bind(service)
+                    .bind(now)
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+            None => {
+                sqlx::query(LIST_HTTP_INSTANCES)
+                    .bind(&self.identity.namespace)
+                    .bind(&self.identity.environment)
+                    .bind(now)
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+        };
+        rows.iter().map(instance_from_row).collect()
+    }
+}
+
+/// One registry row in the admin / control-plane listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRegistryInstance {
+    /// Registry row identity (`uuid`), stable across re-registrations.
+    pub uuid: String,
+    /// Registered service name.
+    pub service_name: String,
+    /// Per-process instance identity.
+    pub instance_id: String,
+    /// Absolute `http(s)` base URL.
+    pub endpoint: String,
+    /// Service binary or contract version.
+    pub version: String,
+    /// Deployment region.
+    pub region: String,
+    /// Deployment zone.
+    pub zone: String,
+    /// Relative traffic weight inside the same priority group.
+    pub weight: u32,
+    /// Lower values are preferred.
+    pub priority: u32,
+    /// Reported serving state.
+    pub status: RegistryStatus,
+    /// Structured metadata (`deployment_profile`, `runtime_target`, ...).
+    pub metadata_json: String,
+    /// Lease id used for renewal (HttpRegistry::heartbeat).
+    pub lease_id: String,
+    /// Lease expiry in epoch milliseconds.
+    pub expires_at_ms: u64,
+    /// Whether the lease is still live at the time of the read.
+    pub live: bool,
+    /// Row revision (optimistic concurrency).
+    pub revision: i64,
+    /// Creation time as an RFC 3339-ish database text value.
+    pub created_at: String,
+    /// Last update time as an RFC 3339-ish database text value.
+    pub updated_at: String,
+}
+
+fn instance_from_row(row: &sqlx::postgres::PgRow) -> Result<HttpRegistryInstance, RegistryError> {
+    let status: String = row.try_get("status")?;
+    let expires_raw: i64 = row.try_get("expires_at_ms")?;
+    let live: bool = row.try_get("live")?;
+    Ok(HttpRegistryInstance {
+        uuid: row.try_get("uuid")?,
+        service_name: row.try_get("service_name")?,
+        instance_id: row.try_get("instance_id")?,
+        endpoint: row.try_get("endpoint")?,
+        version: row.try_get("service_version")?,
+        region: row.try_get("region")?,
+        zone: row.try_get("zone")?,
+        weight: u32::try_from(row.try_get::<i32, _>("weight")?).unwrap_or(100),
+        priority: u32::try_from(row.try_get::<i32, _>("priority")?).unwrap_or(100),
+        status: RegistryStatus::from_wire(&status),
+        metadata_json: row.try_get("metadata_json")?,
+        lease_id: row.try_get("lease_id")?,
+        expires_at_ms: u64::try_from(expires_raw).unwrap_or(0),
+        live,
+        revision: row.try_get("revision")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
 }
 
 fn registered_from_row(
@@ -569,6 +672,33 @@ WHERE namespace = $1
   AND expires_at_ms > $3
   AND status IN ('serving', 'degraded')
 ORDER BY service_name ASC
+"#;
+
+const LIST_HTTP_INSTANCES: &str = r#"
+SELECT uuid, service_name, instance_id, endpoint, service_version, region, zone,
+       weight, priority, status, metadata_json::text AS metadata_json, lease_id, expires_at_ms,
+       (expires_at_ms > $3) AS live, revision,
+       created_at::text AS created_at, updated_at::text AS updated_at
+FROM discovery_service_instance
+WHERE namespace = $1
+  AND environment = $2
+  AND protocol = 'http'
+  AND deleted_at IS NULL
+ORDER BY service_name ASC, priority ASC, weight DESC, instance_id ASC
+"#;
+
+const LIST_HTTP_INSTANCES_FOR_SERVICE: &str = r#"
+SELECT uuid, service_name, instance_id, endpoint, service_version, region, zone,
+       weight, priority, status, metadata_json::text AS metadata_json, lease_id, expires_at_ms,
+       (expires_at_ms > $4) AS live, revision,
+       created_at::text AS created_at, updated_at::text AS updated_at
+FROM discovery_service_instance
+WHERE namespace = $1
+  AND environment = $2
+  AND service_name = $3
+  AND protocol = 'http'
+  AND deleted_at IS NULL
+ORDER BY priority ASC, weight DESC, instance_id ASC
 "#;
 
 const REAP_EXPIRED_HTTP_INSTANCES: &str = r#"

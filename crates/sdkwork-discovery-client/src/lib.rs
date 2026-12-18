@@ -32,7 +32,7 @@ pub use advertise::{
     ENV_GATEWAY_ADVERTISE_IP, ENV_GATEWAY_PRIVATE_HTTP_URL, ENV_PRIVATE_HTTP_URL,
 };
 pub use registry::{
-    HttpInstanceRegistration, HttpRegistry, HttpTarget, RegisterHttpInstance,
+    HttpInstanceRegistration, HttpRegistry, HttpRegistryInstance, HttpTarget, RegisterHttpInstance,
     RegisteredHttpInstance, RegistryError, RegistryIdentity, RegistryStatus,
 };
 pub use resolver::{
