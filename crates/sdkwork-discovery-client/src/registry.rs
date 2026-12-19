@@ -450,6 +450,50 @@ impl HttpRegistry {
         };
         rows.iter().map(instance_from_row).collect()
     }
+
+    /// SQL-level paginated and filtered control-plane listing.
+    ///
+    /// Same partition/row visibility as [`Self::list_instances`], but the
+    /// service filter, free-text search and `LIMIT`/`OFFSET` run in the
+    /// database so a deployment with thousands of instances never loads the
+    /// whole partition into memory for one admin page. Returns the page rows
+    /// and the total number of matching rows.
+    ///
+    /// `search` matches service name, instance id, endpoint, region and zone
+    /// (case-insensitive substring).
+    pub async fn list_instances_page(
+        &self,
+        service_name: Option<&str>,
+        search: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<HttpRegistryInstance>, i64), RegistryError> {
+        let now = now_ms();
+        let service = service_name.map(str::trim).filter(|value| !value.is_empty());
+        let needle = search
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| format!("%{}%", value.replace('%', "\\%").replace('_', "\\_")));
+        let total: i64 = sqlx::query_scalar(LIST_HTTP_INSTANCES_COUNT)
+            .bind(&self.identity.namespace)
+            .bind(&self.identity.environment)
+            .bind(service)
+            .bind(needle.as_deref())
+            .fetch_one(&self.pool)
+            .await?;
+        let rows = sqlx::query(LIST_HTTP_INSTANCES_PAGE)
+            .bind(&self.identity.namespace)
+            .bind(&self.identity.environment)
+            .bind(service)
+            .bind(needle.as_deref())
+            .bind(limit.max(0))
+            .bind(offset.max(0))
+            .bind(now)
+            .fetch_all(&self.pool)
+            .await?;
+        let items = rows.iter().map(instance_from_row).collect::<Result<Vec<_>, _>>()?;
+        Ok((items, total))
+    }
 }
 
 /// One registry row in the admin / control-plane listing.
@@ -699,6 +743,45 @@ WHERE namespace = $1
   AND protocol = 'http'
   AND deleted_at IS NULL
 ORDER BY priority ASC, weight DESC, instance_id ASC
+"#;
+
+// Shared predicate of the SQL-level admin listing: partition + http protocol
+// + not deleted + optional service + optional case-insensitive search.
+const LIST_HTTP_INSTANCES_PAGE: &str = r#"
+SELECT uuid, service_name, instance_id, endpoint, service_version, region, zone,
+       weight, priority, status, metadata_json::text AS metadata_json, lease_id, expires_at_ms,
+       (expires_at_ms > $7) AS live, revision,
+       created_at::text AS created_at, updated_at::text AS updated_at
+FROM discovery_service_instance
+WHERE namespace = $1
+  AND environment = $2
+  AND protocol = 'http'
+  AND deleted_at IS NULL
+  AND ($3::text IS NULL OR service_name = $3)
+  AND ($4::text IS NULL
+       OR service_name ILIKE $4 ESCAPE '\'
+       OR instance_id ILIKE $4 ESCAPE '\'
+       OR endpoint ILIKE $4 ESCAPE '\'
+       OR region ILIKE $4 ESCAPE '\'
+       OR zone ILIKE $4 ESCAPE '\')
+ORDER BY service_name ASC, priority ASC, weight DESC, instance_id ASC
+LIMIT $5 OFFSET $6
+"#;
+
+const LIST_HTTP_INSTANCES_COUNT: &str = r#"
+SELECT COUNT(*) AS total
+FROM discovery_service_instance
+WHERE namespace = $1
+  AND environment = $2
+  AND protocol = 'http'
+  AND deleted_at IS NULL
+  AND ($3::text IS NULL OR service_name = $3)
+  AND ($4::text IS NULL
+       OR service_name ILIKE $4 ESCAPE '\'
+       OR instance_id ILIKE $4 ESCAPE '\'
+       OR endpoint ILIKE $4 ESCAPE '\'
+       OR region ILIKE $4 ESCAPE '\'
+       OR zone ILIKE $4 ESCAPE '\')
 "#;
 
 const REAP_EXPIRED_HTTP_INSTANCES: &str = r#"

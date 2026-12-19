@@ -48,6 +48,65 @@ impl Default for HttpRegistryConfig {
     }
 }
 
+impl HttpRegistryConfig {
+    /// Operator-tunable view of the resolver settings.
+    ///
+    /// Every value falls back to [`Default`] when unset or unparsable, so a
+    /// deployment that sets nothing keeps the documented defaults.
+    ///
+    /// * `SDKWORK_DISCOVERY_LOAD_BALANCER` — `priority` (default),
+    ///   `round_robin`, `random` or `weighted_random`
+    /// * `SDKWORK_DISCOVERY_FAILURE_THRESHOLD` — consecutive failures before
+    ///   a target is demoted (default 3)
+    /// * `SDKWORK_DISCOVERY_FAILURE_COOLDOWN_MS` — demotion cooldown
+    /// * `SDKWORK_DISCOVERY_REFRESH_INTERVAL_MS` — snapshot refresh interval
+    /// * `SDKWORK_DISCOVERY_HEALTH_PATH` — optional active health-probe path
+    ///   (for example `/healthz`); unset keeps failure-driven detection
+    /// * `SDKWORK_DISCOVERY_HEALTH_TIMEOUT_MS` — per-probe timeout
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Self {
+        let defaults = Self::default();
+        let read = |key: &str| {
+            lookup(key)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        let parse_u64 = |key: &str, fallback: u64| -> u64 {
+            read(key)
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(fallback)
+        };
+        Self {
+            refresh_interval_ms: parse_u64(
+                "SDKWORK_DISCOVERY_REFRESH_INTERVAL_MS",
+                defaults.refresh_interval_ms,
+            ),
+            failure_threshold: parse_u64(
+                "SDKWORK_DISCOVERY_FAILURE_THRESHOLD",
+                u64::from(defaults.failure_threshold),
+            )
+            .min(u64::from(u32::MAX)) as u32,
+            failure_cooldown_ms: parse_u64(
+                "SDKWORK_DISCOVERY_FAILURE_COOLDOWN_MS",
+                defaults.failure_cooldown_ms,
+            ),
+            load_balancer: read("SDKWORK_DISCOVERY_LOAD_BALANCER")
+                .and_then(|value| LoadBalanceStrategy::parse(&value))
+                .unwrap_or(defaults.load_balancer),
+            health_probe_path: read("SDKWORK_DISCOVERY_HEALTH_PATH"),
+            health_probe_timeout_ms: parse_u64(
+                "SDKWORK_DISCOVERY_HEALTH_TIMEOUT_MS",
+                defaults.health_probe_timeout_ms,
+            ),
+        }
+    }
+
+    /// Reads the resolver settings from the process environment.
+    pub fn from_env() -> Self {
+        Self::from_lookup(&|key| std::env::var(key).ok())
+    }
+}
+
 /// Cache-first registry resolver.
 ///
 /// [`resolve_http`](HttpServiceRegistry::resolve_http) is synchronous and reads
@@ -451,5 +510,81 @@ mod tests {
             "a",
             "a success resets the consecutive-failure counter"
         );
+    }
+
+    #[tokio::test]
+    async fn when_every_target_is_demoted_resolution_falls_back_to_the_authored_topology() {
+        let resolver = resolver(1);
+        seed(
+            &resolver,
+            "cloudrouter",
+            vec![target("a", 100, 100), target("b", 100, 100)],
+        );
+        let first = resolver.resolve_http("cloudrouter").expect("a live target");
+        resolver.report_failure(&first, "connection refused");
+        let second = resolver
+            .resolve_http("cloudrouter")
+            .expect("the next healthy instance takes over");
+        assert_ne!(first.instance_id, second.instance_id, "a demoted target is skipped");
+        resolver.report_failure(&second, "connection refused");
+        assert!(
+            resolver.resolve_http("cloudrouter").is_none(),
+            "with no healthy target the caller must fall back to the authored topology, not error"
+        );
+        resolver.report_success(&first);
+        assert_eq!(
+            resolver.resolve_http("cloudrouter").expect("recovered").instance_id,
+            first.instance_id
+        );
+    }
+}
+
+#[cfg(test)]
+mod config_env_tests {
+    use super::*;
+
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        move |key: &str| {
+            owned
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    #[test]
+    fn resolver_settings_default_when_unset_or_invalid() {
+        let defaults = HttpRegistryConfig::default();
+        let config = HttpRegistryConfig::from_lookup(&lookup(&[
+            ("SDKWORK_DISCOVERY_LOAD_BALANCER", "not-a-strategy"),
+            ("SDKWORK_DISCOVERY_FAILURE_THRESHOLD", "abc"),
+            ("SDKWORK_DISCOVERY_FAILURE_COOLDOWN_MS", "0"),
+        ]));
+        assert_eq!(config.load_balancer, defaults.load_balancer);
+        assert_eq!(config.failure_threshold, defaults.failure_threshold);
+        assert_eq!(config.failure_cooldown_ms, defaults.failure_cooldown_ms);
+        assert!(config.health_probe_path.is_none());
+    }
+
+    #[test]
+    fn multi_instance_scheduling_and_active_health_probe_are_operator_tunable() {
+        let config = HttpRegistryConfig::from_lookup(&lookup(&[
+            ("SDKWORK_DISCOVERY_LOAD_BALANCER", "round_robin"),
+            ("SDKWORK_DISCOVERY_FAILURE_THRESHOLD", "5"),
+            ("SDKWORK_DISCOVERY_FAILURE_COOLDOWN_MS", "45000"),
+            ("SDKWORK_DISCOVERY_REFRESH_INTERVAL_MS", "2500"),
+            ("SDKWORK_DISCOVERY_HEALTH_PATH", "/healthz"),
+            ("SDKWORK_DISCOVERY_HEALTH_TIMEOUT_MS", "750"),
+        ]));
+        assert_eq!(config.load_balancer, LoadBalanceStrategy::RoundRobin);
+        assert_eq!(config.failure_threshold, 5);
+        assert_eq!(config.failure_cooldown_ms, 45_000);
+        assert_eq!(config.refresh_interval_ms, 2_500);
+        assert_eq!(config.health_probe_path.as_deref(), Some("/healthz"));
+        assert_eq!(config.health_probe_timeout_ms, 750);
     }
 }
