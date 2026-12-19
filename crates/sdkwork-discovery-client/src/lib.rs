@@ -32,11 +32,11 @@ pub use advertise::{
     ENV_GATEWAY_ADVERTISE_IP, ENV_GATEWAY_PRIVATE_HTTP_URL, ENV_PRIVATE_HTTP_URL,
 };
 pub use registry::{
-    HttpInstanceRegistration, HttpRegistry, HttpRegistryInstance, HttpTarget, RegisterHttpInstance,
+    HttpInstanceRegistration, HttpRegistry, HttpRegistryInstance, HttpTarget, RegisterHttpInstance, RegistryEndpoint, CONNECTION_MODES, PROTOCOLS, SERIALIZATIONS,
     RegisteredHttpInstance, RegistryError, RegistryIdentity, RegistryStatus,
 };
 pub use resolver::{
-    probe_http_endpoint, HttpRegistryConfig, HttpRegistryResolver, DEFAULT_FAILURE_COOLDOWN_MS,
+    probe_http_endpoint, HttpRegistryConfig, HttpRegistryResolver, TargetMetrics, DEFAULT_FAILURE_COOLDOWN_MS,
     DEFAULT_FAILURE_THRESHOLD, DEFAULT_REFRESH_INTERVAL_MS,
 };
 pub use schema::REGISTRY_TABLE_DDL;

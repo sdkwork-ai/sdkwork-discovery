@@ -119,9 +119,30 @@ pub struct HttpRegistryResolver {
     config: HttpRegistryConfig,
     probe_client: Option<reqwest::Client>,
     snapshot: RwLock<HashMap<String, Vec<TargetState>>>,
+    metrics: RwLock<HashMap<(String, String), TargetMetrics>>,
     last_refresh_ms: AtomicU64,
     load_cursor: AtomicUsize,
     load_seed: Mutex<u64>,
+}
+
+/// Cumulative per-instance dispatch statistics since process start.
+///
+/// Kept separately from the cached snapshot so a background refresh (which
+/// rebuilds `TargetState`s from the database) never resets the counters.
+/// Exposed for operators/monitoring to compute per-instance request volume,
+/// failure rate and demotion count.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TargetMetrics {
+    pub service: String,
+    pub instance_id: String,
+    pub endpoint: String,
+    pub successes: u64,
+    pub failures: u64,
+    pub demotions: u64,
+    pub consecutive_failures: u32,
+    pub down_until_ms: u64,
+    pub last_success_ms: u64,
+    pub last_failure_ms: u64,
 }
 
 /// Probes one endpoint and returns whether it answered 2xx.
@@ -157,6 +178,7 @@ impl HttpRegistryResolver {
             config,
             probe_client,
             snapshot: RwLock::new(HashMap::new()),
+            metrics: RwLock::new(HashMap::new()),
             last_refresh_ms: AtomicU64::new(0),
             load_cursor: AtomicUsize::new(0),
             load_seed: Mutex::new((now_ms().max(1) as u64) ^ 0x9E37_79B9_7F4A_7C15),
@@ -171,6 +193,22 @@ impl HttpRegistryResolver {
     /// Epoch milliseconds of the last successful refresh (`0` before the first).
     pub fn last_refresh_ms(&self) -> u64 {
         self.last_refresh_ms.load(Ordering::Relaxed)
+    }
+
+    /// Snapshot of cumulative per-instance dispatch metrics, ordered by
+    /// service then instance id.
+    pub fn target_metrics(&self) -> Vec<TargetMetrics> {
+        let metrics = self
+            .metrics
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut rows: Vec<TargetMetrics> = metrics.values().cloned().collect();
+        rows.sort_by(|left, right| {
+            left.service
+                .cmp(&right.service)
+                .then_with(|| left.instance_id.cmp(&right.instance_id))
+        });
+        rows
     }
 
     /// Refreshes every known service snapshot from the database.
@@ -339,8 +377,10 @@ impl HttpServiceRegistry for HttpRegistryResolver {
         else {
             return;
         };
+        let threshold = self.config.failure_threshold.max(1);
         state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-        if state.consecutive_failures >= self.config.failure_threshold.max(1) {
+        let crossed_threshold = state.consecutive_failures == threshold;
+        if state.consecutive_failures >= threshold {
             state.down_until_ms =
                 (now_ms().max(0) as u64).saturating_add(self.config.failure_cooldown_ms.max(1_000));
             tracing::warn!(
@@ -354,21 +394,63 @@ impl HttpServiceRegistry for HttpRegistryResolver {
                 "service registry target demoted after repeated failures"
             );
         }
+        let now = now_ms().max(0) as u64;
+        let consecutive = state.consecutive_failures;
+        let down_until = state.down_until_ms;
+        drop(cache);
+        let mut metrics = self
+            .metrics
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = metrics
+            .entry((target.service.clone(), target.instance_id.clone()))
+            .or_insert_with(|| TargetMetrics {
+                service: target.service.clone(),
+                instance_id: target.instance_id.clone(),
+                endpoint: target.base_url.clone(),
+                ..TargetMetrics::default()
+            });
+        entry.failures = entry.failures.saturating_add(1);
+        entry.consecutive_failures = consecutive;
+        entry.down_until_ms = down_until;
+        entry.last_failure_ms = now;
+        if crossed_threshold {
+            entry.demotions = entry.demotions.saturating_add(1);
+        }
     }
 
     fn report_success(&self, target: &RegistryHttpTarget) {
-        let mut cache = self.write_snapshot();
-        let Some(states) = cache.get_mut(&target.service) else {
-            return;
-        };
-        let Some(state) = states
-            .iter_mut()
-            .find(|state| state.target.instance_id == target.instance_id)
-        else {
-            return;
-        };
-        state.consecutive_failures = 0;
-        state.down_until_ms = 0;
+        {
+            let mut cache = self.write_snapshot();
+            let Some(states) = cache.get_mut(&target.service) else {
+                return;
+            };
+            let Some(state) = states
+                .iter_mut()
+                .find(|state| state.target.instance_id == target.instance_id)
+            else {
+                return;
+            };
+            state.consecutive_failures = 0;
+            state.down_until_ms = 0;
+        }
+        let now = now_ms().max(0) as u64;
+        let mut metrics = self
+            .metrics
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = metrics
+            .entry((target.service.clone(), target.instance_id.clone()))
+            .or_insert_with(|| TargetMetrics {
+                service: target.service.clone(),
+                instance_id: target.instance_id.clone(),
+                endpoint: target.base_url.clone(),
+                ..TargetMetrics::default()
+            });
+        entry.successes = entry.successes.saturating_add(1);
+        entry.consecutive_failures = 0;
+        entry.down_until_ms = 0;
+        entry.last_success_ms = now;
     }
 }
 
@@ -536,6 +618,35 @@ mod tests {
             resolver.resolve_http("cloudrouter").expect("recovered").instance_id,
             first.instance_id
         );
+    }
+
+    #[tokio::test]
+    async fn cumulative_target_metrics_survive_resolution_and_count_demotions() {
+        let resolver = resolver(1);
+        seed(
+            &resolver,
+            "cloudrouter",
+            vec![target("a", 100, 100), target("b", 100, 100)],
+        );
+        let first = resolver.resolve_http("cloudrouter").expect("live target");
+        resolver.report_failure(&first, "connection refused");
+        let second = resolver.resolve_http("cloudrouter").expect("next target");
+        resolver.report_success(&second);
+        resolver.report_failure(&second, "connection refused");
+        resolver.report_failure(&second, "connection refused");
+
+        let metrics = resolver.target_metrics();
+        let a = metrics.iter().find(|row| row.instance_id == "a").expect("a metrics");
+        assert_eq!(a.failures, 1);
+        assert_eq!(a.successes, 0);
+        assert_eq!(a.demotions, 1, "one threshold crossing");
+        assert!(a.down_until_ms > 0);
+        assert!(a.last_failure_ms > 0);
+        let b = metrics.iter().find(|row| row.instance_id == "b").expect("b metrics");
+        assert_eq!(b.successes, 1);
+        assert_eq!(b.failures, 2);
+        assert_eq!(b.demotions, 1, "a second failure beyond the threshold is not a new demotion");
+        assert_eq!(b.consecutive_failures, 2);
     }
 }
 

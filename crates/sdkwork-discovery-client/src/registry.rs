@@ -101,6 +101,12 @@ pub struct HttpInstanceRegistration {
     pub metadata: BTreeMap<String, String>,
     /// Lease duration; the heartbeat loop renews well before it elapses.
     pub lease_ttl_seconds: u64,
+    /// Transport protocol: `http` (default), `https`, `tcp` or `grpc`.
+    pub protocol: String,
+    /// Request serialization: `json` (default), `protobuf` or `msgpack`.
+    pub serialization: String,
+    /// Connection mode: `http1-keepalive` (default), `http2`, `tcp-keepalive` or `grpc`.
+    pub connection_mode: String,
 }
 
 impl HttpInstanceRegistration {
@@ -124,6 +130,9 @@ impl HttpInstanceRegistration {
             status: RegistryStatus::Serving,
             metadata: BTreeMap::new(),
             lease_ttl_seconds,
+            protocol: "http".to_owned(),
+            serialization: "json".to_owned(),
+            connection_mode: "http1-keepalive".to_owned(),
         }
     }
 
@@ -144,10 +153,33 @@ impl HttpInstanceRegistration {
                 )));
             }
         }
-        if !is_absolute_http_origin(&self.endpoint) {
+        if !PROTOCOLS.contains(&self.protocol.as_str()) {
             return Err(RegistryError::InvalidInput(format!(
-                "endpoint must be an absolute http(s) origin, got `{}`",
-                self.endpoint
+                "protocol must be one of http, https, tcp, grpc; got `{}`",
+                self.protocol
+            )));
+        }
+        if !SERIALIZATIONS.contains(&self.serialization.as_str()) {
+            return Err(RegistryError::InvalidInput(format!(
+                "serialization must be one of json, protobuf, msgpack; got `{}`",
+                self.serialization
+            )));
+        }
+        if !CONNECTION_MODES.contains(&self.connection_mode.as_str()) {
+            return Err(RegistryError::InvalidInput(format!(
+                "connection_mode must be one of http1-keepalive, http2, tcp-keepalive, grpc; got `{}`",
+                self.connection_mode
+            )));
+        }
+        let endpoint_ok = match self.protocol.as_str() {
+            "http" | "https" => is_absolute_http_origin(&self.endpoint),
+            "tcp" => is_host_port_endpoint(&self.endpoint, "tcp"),
+            _ => is_host_port_endpoint(&self.endpoint, "grpc") || is_host_port_endpoint(&self.endpoint, "grpcs"),
+        };
+        if !endpoint_ok {
+            return Err(RegistryError::InvalidInput(format!(
+                "endpoint `{}` is not valid for protocol `{}`",
+                self.endpoint, self.protocol
             )));
         }
         if self.lease_ttl_seconds == 0 {
@@ -270,7 +302,14 @@ impl HttpRegistry {
                 RegistryError::InvalidInput("lease_ttl_seconds is too large".to_owned())
             })?;
         let expires_at_ms = now_ms.saturating_add(ttl_ms);
-        let metadata_json = serde_json::to_string(&registration.metadata)?;
+        let mut metadata = registration.metadata.clone();
+        metadata
+            .entry("serialization".to_owned())
+            .or_insert_with(|| registration.serialization.clone());
+        metadata
+            .entry("connection_mode".to_owned())
+            .or_insert_with(|| registration.connection_mode.clone());
+        let metadata_json = serde_json::to_string(&metadata)?;
         let row = sqlx::query(REGISTER_HTTP_INSTANCE)
             .bind(Uuid::new_v4().to_string())
             .bind(&self.identity.namespace)
@@ -289,6 +328,7 @@ impl HttpRegistry {
             .bind(expires_at_ms)
             .bind(now_ms)
             .bind(now_ms)
+            .bind(registration.protocol.as_str())
             .fetch_one(&self.pool)
             .await?;
         registered_from_row(&row)
@@ -397,6 +437,39 @@ impl HttpRegistry {
             .fetch_all(&self.pool)
             .await?;
         rows.iter().map(target_from_row).collect()
+    }
+
+    /// Transport-agnostic discovery for any registered protocol.
+    ///
+    /// `HttpRegistry::discover` only returns `http` rows; this returns live
+    /// `serving`/`degraded` targets of the requested protocol (`http`,
+    /// `https`, `tcp`, `grpc`) together with the serialization codec and
+    /// connection mode recorded at registration — the data a caller needs to
+    /// pick the protocol adapter for the invocation.
+    pub async fn discover_protocol(
+        &self,
+        service_name: &str,
+        protocol: &str,
+    ) -> Result<Vec<RegistryEndpoint>, RegistryError> {
+        if service_name.trim().is_empty() {
+            return Err(RegistryError::InvalidInput(
+                "service_name must not be empty".to_owned(),
+            ));
+        }
+        if !PROTOCOLS.contains(&protocol) {
+            return Err(RegistryError::InvalidInput(format!(
+                "protocol must be one of http, https, tcp, grpc; got `{protocol}`"
+            )));
+        }
+        let rows = sqlx::query(DISCOVER_PROTOCOL_INSTANCES)
+            .bind(&self.identity.namespace)
+            .bind(&self.identity.environment)
+            .bind(service_name)
+            .bind(protocol)
+            .bind(now_ms())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(endpoint_from_row).collect()
     }
 
     /// Lists every service name with at least one live HTTP instance.
@@ -560,6 +633,52 @@ fn instance_from_row(row: &sqlx::postgres::PgRow) -> Result<HttpRegistryInstance
     })
 }
 
+/// One live target of a concrete transport protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryEndpoint {
+    /// Instance identity.
+    pub instance_id: String,
+    /// Protocol-specific address (http base URL, `tcp://host:port`, ...).
+    pub endpoint: String,
+    /// Transport protocol.
+    pub protocol: String,
+    /// Serialization codec (`json`, `protobuf`, `msgpack`).
+    pub serialization: String,
+    /// Connection mode (`http1-keepalive`, `http2`, `tcp-keepalive`, `grpc`).
+    pub connection_mode: String,
+    /// Lower values are preferred.
+    pub priority: u32,
+    /// Relative weight inside the priority group.
+    pub weight: u32,
+    /// Reported serving state.
+    pub status: RegistryStatus,
+}
+
+fn endpoint_from_row(row: &sqlx::postgres::PgRow) -> Result<RegistryEndpoint, RegistryError> {
+    let status: String = row.try_get("status")?;
+    let protocol: String = row.try_get("protocol")?;
+    let metadata_raw: String = row.try_get("metadata_json")?;
+    let metadata: serde_json::Value = serde_json::from_str(&metadata_raw).unwrap_or(serde_json::Value::Null);
+    let preference = |key: &str, fallback: &str| {
+        metadata
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| fallback.to_owned())
+    };
+    let default_connection = if protocol == "tcp" { "tcp-keepalive" } else { "http1-keepalive" };
+    Ok(RegistryEndpoint {
+        instance_id: row.try_get("instance_id")?,
+        endpoint: row.try_get("endpoint")?,
+        serialization: preference("serialization", "json"),
+        connection_mode: preference("connection_mode", default_connection),
+        protocol,
+        priority: u32::try_from(row.try_get::<i32, _>("priority")?).unwrap_or(100),
+        weight: u32::try_from(row.try_get::<i32, _>("weight")?).unwrap_or(100),
+        status: RegistryStatus::from_wire(&status),
+    })
+}
+
 fn registered_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> Result<RegisteredHttpInstance, RegistryError> {
@@ -592,6 +711,27 @@ pub(crate) fn now_ms() -> i64 {
 
 fn new_lease_id() -> String {
     format!("lease-{}", Uuid::new_v4())
+}
+
+/// Supported transport protocols in the registry instance model.
+pub const PROTOCOLS: [&str; 4] = ["http", "https", "tcp", "grpc"];
+/// Supported request serialization codecs.
+pub const SERIALIZATIONS: [&str; 3] = ["json", "protobuf", "msgpack"];
+/// Supported connection / long-connection modes.
+pub const CONNECTION_MODES: [&str; 4] = ["http1-keepalive", "http2", "tcp-keepalive", "grpc"];
+
+/// `scheme://host:port` with a non-empty host and a numeric port.
+fn is_host_port_endpoint(value: &str, scheme: &str) -> bool {
+    let Some(rest) = value.trim().strip_prefix(scheme).and_then(|rest| rest.strip_prefix("://")) else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains('/') || rest.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((host, port)) = rest.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty() && !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit())
 }
 
 fn is_absolute_http_origin(value: &str) -> bool {
@@ -628,7 +768,7 @@ INSERT INTO discovery_service_instance (
     expires_at_ms,
     revision
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, 'http', $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16
+    $1, $2, $3, $4, $5, $6, $18, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16
 )
 ON CONFLICT ON CONSTRAINT uk_discovery_service_instance_identity
 DO UPDATE SET
@@ -702,6 +842,20 @@ WHERE namespace = $1
   AND protocol = 'http'
   AND deleted_at IS NULL
   AND expires_at_ms > $4
+  AND status IN ('serving', 'degraded')
+ORDER BY priority ASC, weight DESC, instance_id ASC
+"#;
+
+const DISCOVER_PROTOCOL_INSTANCES: &str = r#"
+SELECT instance_id, endpoint, protocol, metadata_json::text AS metadata_json,
+       priority, weight, status
+FROM discovery_service_instance
+WHERE namespace = $1
+  AND environment = $2
+  AND service_name = $3
+  AND protocol = $4
+  AND deleted_at IS NULL
+  AND expires_at_ms > $5
   AND status IN ('serving', 'degraded')
 ORDER BY priority ASC, weight DESC, instance_id ASC
 "#;
@@ -798,3 +952,66 @@ WHERE id IN (
     LIMIT $2
 )
 "#;
+
+#[cfg(test)]
+mod protocol_model_tests {
+    use super::*;
+
+    fn serving(endpoint: &str) -> HttpInstanceRegistration {
+        HttpInstanceRegistration::serving(
+            "cloudrouter",
+            "instance-1",
+            endpoint,
+            "1.0.0",
+            30,
+        )
+    }
+
+    #[test]
+    fn default_protocol_preferences_remain_http_json_keepalive() {
+        let registration = serving("https://api-1.example.com");
+        assert_eq!(registration.protocol, "http");
+        assert_eq!(registration.serialization, "json");
+        assert_eq!(registration.connection_mode, "http1-keepalive");
+        assert!(registration.validate().is_ok());
+    }
+
+    #[test]
+    fn tcp_and_grpc_endpoints_with_codecs_validate() {
+        let mut tcp = serving("tcp://10.0.0.5:9000");
+        tcp.protocol = "tcp".to_owned();
+        tcp.serialization = "protobuf".to_owned();
+        tcp.connection_mode = "tcp-keepalive".to_owned();
+        assert!(tcp.validate().is_ok());
+
+        let mut grpc = serving("grpc://10.0.0.6:9090");
+        grpc.protocol = "grpc".to_owned();
+        grpc.serialization = "protobuf".to_owned();
+        grpc.connection_mode = "grpc".to_owned();
+        assert!(grpc.validate().is_ok());
+
+        let mut msgpack = serving("https://api-2.example.com");
+        msgpack.serialization = "msgpack".to_owned();
+        msgpack.connection_mode = "http2".to_owned();
+        assert!(msgpack.validate().is_ok());
+    }
+
+    #[test]
+    fn unsupported_protocol_codec_or_mismatched_endpoint_is_rejected() {
+        let mut bad_protocol = serving("https://api-1.example.com");
+        bad_protocol.protocol = "carrier-pigeon".to_owned();
+        assert!(matches!(bad_protocol.validate(), Err(RegistryError::InvalidInput(_))));
+
+        let mut bad_codec = serving("https://api-1.example.com");
+        bad_codec.serialization = "yaml".to_owned();
+        assert!(matches!(bad_codec.validate(), Err(RegistryError::InvalidInput(_))));
+
+        let mut mismatched = serving("https://api-1.example.com");
+        mismatched.protocol = "tcp".to_owned();
+        assert!(matches!(mismatched.validate(), Err(RegistryError::InvalidInput(_))));
+
+        let mut tcp_http_endpoint = serving("http://10.0.0.5:9000");
+        tcp_http_endpoint.protocol = "tcp".to_owned();
+        assert!(matches!(tcp_http_endpoint.validate(), Err(RegistryError::InvalidInput(_))));
+    }
+}
