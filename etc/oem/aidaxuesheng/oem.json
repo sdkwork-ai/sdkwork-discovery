@@ -75,9 +75,8 @@
   },
   "surfaces": {
     "sdkwork-discovery": {
-      "primaryDomain": "sdkwork-discovery{envSuffix}.{suffix}",
-      "deployApplicationId": "390912063968382976",
-      "deployApplicationUuid": "aea6e814-d8e2-4074-8067-1b177c84db70"
+      "deployApplicationId": "396339010106036224",
+      "deployApplicationUuid": "7e2108c0-99e8-4192-a539-56a751bce450"
     }
   },
   "tokens": {
@@ -87,7 +86,7 @@
     "ownershipScope": "TENANT"
   },
   "repository": {
-    "deployApplicationId": "390912063968382976",
-    "deployApplicationUuid": "aea6e814-d8e2-4074-8067-1b177c84db70"
+    "deployApplicationId": "396339010106036224",
+    "deployApplicationUuid": "7e2108c0-99e8-4192-a539-56a751bce450"
   }
 }

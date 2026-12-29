@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -238,6 +238,13 @@ async function packageServer(context) {
 
   await copyFile(context.binaryPath, path.join(context.stageRoot, 'bin', context.binaryName));
   await copyConfigExamples(context.stageRoot);
+  for (const relativeDir of ['database', path.join('etc', 'oem')]) {
+    const source = path.join(appRoot, relativeDir);
+    if (!existsSync(source)) {
+      throw new Error(`Missing package asset directory: ${relativeDir}`);
+    }
+    await cp(source, path.join(context.stageRoot, relativeDir), { recursive: true });
+  }
   await copyRunbooks(context.stageRoot);
   await copyReleaseEvidence(context.stageRoot, context.version);
   await copyIfExists('README.md', path.join(context.stageRoot, 'README.md'));
@@ -338,12 +345,14 @@ Target: ${context.platform}/${context.architecture}
 
 ## Configure
 
-1. Apply database migrations before first production start (\`pnpm db:migrate\` from a workspace checkout, or your deployment pipeline equivalent).
-2. Copy \`config/discovery.production.example.toml\` to a host-local protected path such as \`/etc/sdkwork/discovery/production.toml\`.
-3. Mount secret files referenced by the config (TLS certs, service-token HMAC secret, database password file).
-4. Export runtime env:
+1. The package ships \`database/\` and \`etc/oem/\`; export \`SDKWORK_DISCOVERY_APP_ROOT\` at the extracted package root so lifecycle migration and OEM seeding resolve the packaged assets.
+2. Apply database migrations before first production start through your deployment pipeline.
+3. Copy \`config/discovery.production.example.toml\` to a host-local protected path such as \`/etc/sdkwork/discovery/production.toml\`.
+4. Mount secret files referenced by the config (TLS certs, service-token HMAC secret, database password file).
+5. Export runtime env:
 
 \`\`\`sh
+export SDKWORK_DISCOVERY_APP_ROOT="$(pwd)"
 export SDKWORK_DISCOVERY_CONFIG_FILE=/etc/sdkwork/discovery/production.toml
 export SDKWORK_DISCOVERY_METRICS_BIND=0.0.0.0:9090
 \`\`\`
@@ -406,6 +415,8 @@ function createInstallManifest(context) {
       healthGauge: 'discovery_health_status',
     },
     grpcSurfaces: ['application.public-ingress', 'operations.control-ingress'],
+    databaseRoot: 'database',
+    oemCatalogRoot: 'etc/oem',
   };
 }
 
@@ -455,6 +466,8 @@ async function validateArchive(context) {
     `${context.stageName}/bin/${context.binaryName}`,
     `${context.stageName}/config/discovery.example.toml`,
     `${context.stageName}/config/discovery.production.example.toml`,
+    `${context.stageName}/database/database.manifest.json`,
+    `${context.stageName}/etc/oem/oem.catalog.json`,
     `${context.stageName}/docs/runbooks/RUNBOOK-production-server-deployment.md`,
     `${context.stageName}/docs/runbooks/RUNBOOK-database-migration-rollback.md`,
     `${context.stageName}/docs/changelogs/CHANGELOG.md`,
