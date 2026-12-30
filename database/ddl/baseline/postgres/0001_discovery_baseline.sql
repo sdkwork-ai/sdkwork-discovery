@@ -164,7 +164,7 @@ ALTER TABLE discovery_service_instance
 ALTER TABLE discovery_service_instance
     ADD COLUMN IF NOT EXISTS health_check_state_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 
--- folded migration: migrations/postgres/0001_initial_discovery_schema.up.sql
+-- baseline legacy block: migrations/postgres/0001_initial_discovery_schema.up.sql
 
 
 
