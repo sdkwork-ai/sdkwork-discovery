@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.sdk.capabilities",
+  "templateVersion": "1",
+  "sourceFingerprint": "sha256:a7c8f7844b1b65d544abd9bb439298ab0bd5a0d8213141460410aa9fce3268f0",
+  "generatedBy": "sdkwork-specs/tools/sync-sdk-docs.mjs",
+  "sdkFamily": "sdkwork-discovery-rpc-sdk",
+  "sdkName": "sdkwork-discovery-rpc-sdk",
+  "title": "Discovery Rpc Sdk",
+  "sdkOwner": "sdkwork-discovery",
+  "apiAuthority": "sdkwork-discovery-rpc-api",
+  "apiPrefix": null,
+  "surface": "rpc",
+  "protocol": "rpc",
+  "authModes": [],
+  "primaryClient": null,
+  "packageName": "@sdkwork/discovery-rpc-sdk",
+  "languages": [
+    {
+      "language": "typescript",
+      "packageName": "@sdkwork/discovery-rpc-sdk",
+      "transportPackageName": "sdkwork-discovery-rpc-sdk-generated-typescript",
+      "workspace": "sdkwork-discovery-rpc-sdk-typescript",
+      "generatedOutput": "sdkwork-discovery-rpc-sdk-typescript/generated/server-openapi",
+      "generatedReadme": null,
+      "install": "npm install @sdkwork/discovery-rpc-sdk",
+      "status": "materialized",
+      "version": null
+    },
+    {
+      "language": "rust",
+      "packageName": "sdkwork-discovery-rpc-sdk",
+      "transportPackageName": "sdkwork-discovery-rpc-sdk-generated-typescript",
+      "workspace": "sdkwork-discovery-rpc-sdk-rust",
+      "generatedOutput": "sdkwork-discovery-rpc-sdk-rust/generated/server-openapi",
+      "generatedReadme": null,
+      "install": "cargo add sdkwork-discovery-rpc-sdk",
+      "status": "materialized",
+      "version": null
+    }
+  ],
+  "resources": [],
+  "dependencies": [],
+  "docs": {
+    "readme": "README.md",
+    "agents": "AGENTS.md",
+    "capabilities": "sdk-capabilities.json",
+    "skill": "skills/discovery-rpc-sdk-integration/SKILL.md",
+    "repoIndex": "sdks/README.md",
+    "generatedReadmes": []
+  },
+  "regenerate": {
+    "generate": null,
+    "syncDocs": "node ../sdkwork-specs/tools/sync-sdk-docs.mjs --repo .",
+    "checkDocs": "node ../sdkwork-specs/tools/check-sdk-docs-standard.mjs --repo .",
+    "verify": []
+  },
+  "constraints": [
+    "no-raw-http-for-missing-methods",
+    "no-generated-output-edits",
+    "no-local-dto-forks",
+    "no-manual-auth-headers",
+    "no-tenant-selector-parameters",
+    "no-client-generated-trace-id",
+    "no-dependency-api-regeneration",
+    "no-backend-sdk-outside-backend-admin",
+    "no-hardcoded-credentials"
+  ]
+}

@@ -69,3 +69,59 @@ Live fanout is process-local in this slice. Durable replay remains the correctne
 ## mTLS
 
 Production service-to-service deployments should use mTLS. Server deployments configure certificate, key, and optional client CA files through private runtime config or `SDKWORK_DISCOVERY_RPC_*` process env keys. SDK examples must use metadata providers and TLS identity providers; do not hard-code tokens or PEM contents in generated examples.
+
+<!-- sdkwork:sdk-docs:start -->
+<!-- sdkwork-docs:hash=a7c8f7844b1b65d544abd9bb439298ab0bd5a0d8213141460410aa9fce3268f0 template=1 -->
+## SDK Capability Reference (Generated)
+
+> Generated from `sdk-manifest.json`, `specs/component.spec.json`, and the family OpenAPI contract by `sdkwork-specs/tools/sync-sdk-docs.mjs`. Do not edit this block by hand; run the sync command after regenerating the SDK.
+
+### Contract
+
+| Fact | Value |
+| --- | --- |
+| Title | Discovery Rpc Sdk |
+| SDK family | `sdkwork-discovery-rpc-sdk` |
+| SDK owner | `sdkwork-discovery` |
+| API authority | `sdkwork-discovery-rpc-api` |
+| Surface | `rpc` |
+| API prefix | `-` |
+| Protocol | `rpc` |
+| Auth | not declared in OpenAPI contract (see generated package README) |
+| Primary client | `see generated README` |
+| License | `AGPL-3.0-or-later` |
+
+### Resource Operations
+
+No HTTP operations are declared in this family's OpenAPI contract (RPC or manual-provider SDK). See the generated language READMEs and dependency SDKs for the callable surface.
+
+### Language Packages
+
+| Language | Package | Install | Workspace | Status |
+| --- | --- | --- | --- | --- |
+| TypeScript | `@sdkwork/discovery-rpc-sdk` | `npm install @sdkwork/discovery-rpc-sdk` | `sdkwork-discovery-rpc-sdk-typescript` | materialized |
+| Rust | `sdkwork-discovery-rpc-sdk` | `cargo add sdkwork-discovery-rpc-sdk` | `sdkwork-discovery-rpc-sdk-rust` | materialized |
+
+### Dependency SDKs
+
+No dependency SDKs declared (`sdkDependencies: []`).
+
+### Agent And Machine Entrypoints
+
+- [AGENTS.md](AGENTS.md) — agent integration guide
+- [sdk-capabilities.json](sdk-capabilities.json) — machine-readable capability index
+- [discovery-rpc-sdk-integration/SKILL.md](skills/discovery-rpc-sdk-integration/SKILL.md) — integration skill (declared in [skills/README.md](skills/README.md))
+
+### Regenerate And Verify
+
+Run from the repository root:
+
+```bash
+node ../sdkwork-specs/tools/sync-sdk-docs.mjs --repo .
+node ../sdkwork-specs/tools/check-sdk-docs-standard.mjs --repo .
+```
+
+### License
+
+`AGPL-3.0-or-later` — see repository [LICENSE](../../LICENSE).
+<!-- sdkwork:sdk-docs:end -->
